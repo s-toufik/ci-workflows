@@ -1,0 +1,205 @@
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      chart:
+        description: Name of the chart, the repository's name when empty
+        type: string
+        default: ""
+      app-chart-version:
+        description: Version of the app chart the chart is built on
+        type: string
+        required: true
+      values-file:
+        description: The app's values for the app chart
+        type: string
+        default: devops/helm/values.yml
+      dockerfile:
+        type: string
+        default: devops/docker/Dockerfile
+      deploy-repository:
+        description: Repository whose promote workflow deploys a release
+        type: string
+        default: homelab-infra
+    secrets:
+      RELEASE_APP_CLIENT_ID:
+        required: true
+      RELEASE_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_VERSION: 0.77.0
+  HELM_VERSION: v4.3.3
+
+jobs:
+  version:
+    uses: s-toufik/ci-workflows/.github/workflows/version.yml@v1
+
+  names:
+    name: Name the artifacts
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.names.outputs.image }}
+      chart: ${{ steps.names.outputs.chart }}
+      charts: ${{ steps.names.outputs.charts }}
+    steps:
+      - id: names
+        env:
+          CHART: ${{ inputs.chart }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repository="${GITHUB_REPOSITORY#*/}"
+          {
+            echo "image=ghcr.io/$owner/${repository,,}"
+            echo "chart=${CHART:-${repository,,}}"
+            echo "charts=oci://ghcr.io/$owner/charts"
+          } >> "$GITHUB_OUTPUT"
+
+  image:
+    name: Build, scan, publish and sign the image
+    runs-on: ubuntu-latest
+    needs: [version, names]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      IMAGE: ${{ needs.names.outputs.image }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Install Trivy
+        run: |
+          cd "$RUNNER_TEMP"
+          base="https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_checksums.txt.sigstore.json"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          cosign verify-blob "trivy_${TRIVY_VERSION}_checksums.txt" \
+            --bundle "trivy_${TRIVY_VERSION}_checksums.txt.sigstore.json" \
+            --certificate-identity-regexp '^https://github\.com/aquasecurity/trivy/' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          sha256sum -c --ignore-missing "trivy_${TRIVY_VERSION}_checksums.txt"
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Refuse fixable high and critical vulnerabilities
+        run: trivy image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL --no-progress "$IMAGE:$VERSION"
+      - id: push
+        name: Publish the image with its SBOM and provenance
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+          sbom: true
+          provenance: mode=max
+          cache-from: type=gha
+      - name: Sign the image
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
+
+  chart:
+    name: Build, publish and sign the chart
+    runs-on: ubuntu-latest
+    needs: [version, names, image]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      IMAGE: ${{ needs.names.outputs.image }}
+      CHART: ${{ needs.names.outputs.chart }}
+      CHARTS: ${{ needs.names.outputs.charts }}
+      VERSION: ${{ needs.version.outputs.version }}
+      APP_CHART_VERSION: ${{ inputs.app-chart-version }}
+      VALUES_FILE: ${{ inputs.values-file }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e  # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
+      - name: Log in to the registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+      - name: Build the chart on the app chart
+        run: |
+          work="$RUNNER_TEMP/chart"
+          helm pull "$CHARTS/app" --version "$APP_CHART_VERSION" --untar --untardir "$work"
+          mv "$work/app" "$work/$CHART"
+          chart="$work/$CHART"
+          yq -i '.name = strenv(CHART) | .version = strenv(VERSION) | .appVersion = strenv(VERSION)
+            | .description = strenv(CHART) + " on the homelab, built on the app chart " + strenv(APP_CHART_VERSION)' "$chart/Chart.yaml"
+          yq eval-all '. as $item ireduce ({}; . * $item)' "$chart/values.yaml" "$VALUES_FILE" > "$work/values.yaml"
+          yq -i '.image.repository = strenv(IMAGE) | .image.tag = ""' "$work/values.yaml"
+          mv "$work/values.yaml" "$chart/values.yaml"
+          helm lint --strict "$chart" --set global.site.tailnet=example.ts.net
+          helm template "$CHART" "$chart" --set global.site.tailnet=example.ts.net > /dev/null
+          helm package "$chart" --destination "$RUNNER_TEMP/dist"
+      - name: Publish and sign the chart
+        run: |
+          helm push "$RUNNER_TEMP/dist/$CHART-$VERSION.tgz" "$CHARTS" 2>&1 | tee "$RUNNER_TEMP/push.log"
+          digest="$(sed -n 's/^Digest: //p' "$RUNNER_TEMP/push.log")"
+          [ -n "$digest" ] || { echo "::error::helm push printed no digest"; exit 1; }
+          cosign sign --yes "${CHARTS#oci://}/$CHART@$digest"
+
+  deploy:
+    name: Ask for the deployment
+    runs-on: ubuntu-latest
+    needs: [version, names, chart]
+    if: needs.version.outputs.channel == 'release'
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ inputs.deploy-repository }}
+          permission-actions: write
+      - name: Start the promote workflow
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TARGET: ${{ github.repository_owner }}/${{ inputs.deploy-repository }}
+          CHART: ${{ needs.names.outputs.chart }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          gh workflow run promote.yml -R "$TARGET" -f app="$CHART" -f version="$VERSION"
+          echo "Asked $TARGET to deploy $CHART $VERSION" >> "$GITHUB_STEP_SUMMARY"

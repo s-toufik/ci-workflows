@@ -1,0 +1,48 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":semanticCommits",
+    ":maintainLockFilesWeekly"
+  ],
+  "baseBranchPatterns": ["develop"],
+  "timezone": "UTC",
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 10,
+  "minimumReleaseAge": "3 days",
+  "vulnerabilityAlerts": {
+    "minimumReleaseAge": null,
+    "schedule": ["at any time"]
+  },
+  "packageRules": [
+    {
+      "matchDepTypes": ["action", "dev", "devDependencies", "dependency-groups"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin"],
+      "matchCurrentVersion": "!/^v?0\\./",
+      "automerge": true
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["app-chart-version: \"?(?<currentValue>\\d+\\.\\d+\\.\\d+)\"?"],
+      "depNameTemplate": "app-chart",
+      "packageNameTemplate": "ghcr.io/s-toufik/charts/app",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      "matchStrings": ["(?<depName>KUBECONFORM|TRIVY|ACTIONLINT|HELM)_VERSION: v?(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "packageNameTemplate": "{{#if (equals depName 'KUBECONFORM')}}yannh/kubeconform{{else if (equals depName 'TRIVY')}}aquasecurity/trivy{{else if (equals depName 'ACTIONLINT')}}rhysd/actionlint{{else}}helm/helm{{/if}}",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v?(?<version>.*)$"
+    }
+  ]
+}

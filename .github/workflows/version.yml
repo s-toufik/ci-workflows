@@ -1,0 +1,65 @@
+name: Version
+
+on:
+  workflow_call:
+    outputs:
+      channel:
+        description: release (a vX.Y.Z tag on main) or snapshot (a vX.Y.Z-snapshot.N tag on develop)
+        value: ${{ jobs.version.outputs.channel }}
+      version:
+        description: The tag without its v
+        value: ${{ jobs.version.outputs.version }}
+      base:
+        description: X.Y.Z, the version the project declares
+        value: ${{ jobs.version.outputs.base }}
+      snapshot:
+        description: N of a snapshot, empty for a release
+        value: ${{ jobs.version.outputs.snapshot }}
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.tag.outputs.channel }}
+      version: ${{ steps.tag.outputs.version }}
+      base: ${{ steps.tag.outputs.base }}
+      snapshot: ${{ steps.tag.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: Match the tag, its branch and the declared version
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF_TYPE" = tag ] || fail "a release starts from a tag"
+          tag="$GITHUB_REF_NAME"
+          if [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            channel=release branch=main base="${BASH_REMATCH[1]}" snapshot=""
+          elif [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-snapshot\.([0-9]+)$ ]]; then
+            channel=snapshot branch=develop base="${BASH_REMATCH[1]}" snapshot="${BASH_REMATCH[2]}"
+          else
+            fail "$tag is neither vX.Y.Z nor vX.Y.Z-snapshot.N"
+          fi
+          git fetch --no-tags origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+          git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch" || fail "a $channel tag goes on $branch"
+          if [ -f pyproject.toml ]; then
+            declared="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          elif [ -f package.json ]; then
+            declared="$(jq -r .version package.json)"
+          else
+            fail "no pyproject.toml or package.json declares the version"
+          fi
+          [ "$declared" = "$base" ] || fail "$tag does not match the declared version $declared"
+          {
+            echo "channel=$channel"
+            echo "version=${tag#v}"
+            echo "base=$base"
+            echo "snapshot=$snapshot"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::$tag is a $channel"

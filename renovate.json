@@ -1,0 +1,9 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>s-toufik/ci-workflows//renovate/default"
+  ],
+  "ignoreDeps": [
+    "s-toufik/ci-workflows"
+  ]
+}
