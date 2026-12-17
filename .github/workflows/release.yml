@@ -167,7 +167,7 @@ jobs:
           chart="$work/$CHART"
           yq -i '.name = strenv(CHART) | .version = strenv(VERSION) | .appVersion = strenv(VERSION)
             | .description = strenv(CHART) + " on the homelab, built on the app chart " + strenv(APP_CHART_VERSION)' "$chart/Chart.yaml"
-          yq eval-all '. as $item ireduce ({}; . * $item)' "$chart/values.yaml" "$VALUES_FILE" > "$work/values.yaml"
+          yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$chart/values.yaml" "$VALUES_FILE" > "$work/values.yaml"
           yq -i '.image.repository = strenv(IMAGE) | .image.tag = ""' "$work/values.yaml"
           mv "$work/values.yaml" "$chart/values.yaml"
           helm lint --strict "$chart" --set global.site.tailnet=example.ts.net
