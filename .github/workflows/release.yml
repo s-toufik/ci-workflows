@@ -170,8 +170,8 @@ jobs:
           yq eval-all 'select(fileIndex == 0) * select(fileIndex == 1)' "$chart/values.yaml" "$VALUES_FILE" > "$work/values.yaml"
           yq -i '.image.repository = strenv(IMAGE) | .image.tag = ""' "$work/values.yaml"
           mv "$work/values.yaml" "$chart/values.yaml"
-          helm lint --strict "$chart" --set global.site.tailnet=example.ts.net
-          helm template "$CHART" "$chart" --set global.site.tailnet=example.ts.net > /dev/null
+          helm lint --strict "$chart" --set global.site.tailnet=example.ts.net --set global.cluster=example
+          helm template "$CHART" "$chart" --set global.site.tailnet=example.ts.net --set global.cluster=example > /dev/null
           helm package "$chart" --destination "$RUNNER_TEMP/dist"
       - name: Publish and sign the chart
         run: |
