@@ -117,5 +117,5 @@ renovate.json          this repository's own Renovate settings
 Tag `main`; `check.yml` moves `v1` to the new release, so every caller gets it at its next run:
 
 ```bash
-git fetch origin && git tag v1.4.0 origin/main && git push origin v1.4.0
+git fetch origin && git tag v1.0.4 origin/main && git push origin v1.0.4
 ```
